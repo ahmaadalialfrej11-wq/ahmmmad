@@ -48,9 +48,19 @@ export interface OwnerPayoutSettings {
   accountHolder: string;
   iban: string;
   bic: string;
+  blz: string;
   bankName: string;
   paypalEmail: string;
   updatedAt?: number;
+}
+
+export interface OwnerOrderRecord {
+  ref: string;
+  plan: SubscriptionPlanId;
+  amountEur: number;
+  method: PaymentMethodId;
+  country: string;
+  createdAt: number;
 }
 
 export interface AssistantMessage {

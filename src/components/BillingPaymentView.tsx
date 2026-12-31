@@ -50,9 +50,26 @@ export const BillingPaymentView: React.FC<BillingPaymentViewProps> = ({
     { id: 'klarna', icon: CreditCard },
   ];
 
-  const handleConfirmSubscription = (e: React.FormEvent) => {
+  const handleConfirmSubscription = async (e: React.FormEvent) => {
     e.preventDefault();
-    const ref = `TRJ-${Date.now().toString(36).toUpperCase()}`;
+    let ref = `TRJ-${Date.now().toString(36).toUpperCase()}`;
+    try {
+      const res = await fetch('/api/billing/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plan: selectedPlan,
+          method: selectedMethod,
+          country,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { ref?: string };
+        if (data.ref) ref = data.ref;
+      }
+    } catch {
+      // Keep client fallback reference if offline
+    }
     onUpdateProfile({
       ...profile,
       email: payerEmail.trim() || profile.email,

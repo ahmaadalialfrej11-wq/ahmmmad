@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Landmark, Loader2, Lock, LogOut, ShieldCheck, X } from 'lucide-react';
-import type { OwnerPayoutSettings, UiLang } from '../types';
+import { Check, Landmark, Loader2, Lock, LogOut, ShieldCheck, Wallet, X } from 'lucide-react';
+import type { OwnerOrderRecord, OwnerPayoutSettings, UiLang } from '../types';
 
 interface OwnerPayoutModalProps {
   open: boolean;
@@ -8,10 +8,17 @@ interface OwnerPayoutModalProps {
   onClose: () => void;
 }
 
+interface OwnerEarningsSummary {
+  totalEur: number;
+  orderCount: number;
+  recentOrders: OwnerOrderRecord[];
+}
+
 export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang, onClose }) => {
   const isAr = uiLang === 'ar';
   const [statusLoading, setStatusLoading] = useState(false);
   const [authMode, setAuthMode] = useState<'claim' | 'login'>('login');
+  const [ownerEmail, setOwnerEmail] = useState('');
   const [passcode, setPasscode] = useState('');
   const [confirmPasscode, setConfirmPasscode] = useState('');
   const [token, setToken] = useState<string | null>(null);
@@ -22,8 +29,14 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
     accountHolder: '',
     iban: '',
     bic: '',
+    blz: '',
     bankName: '',
     paypalEmail: '',
+  });
+  const [earnings, setEarnings] = useState<OwnerEarningsSummary>({
+    totalEur: 0,
+    orderCount: 0,
+    recentOrders: [],
   });
   const [saveNotice, setSaveNotice] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -47,6 +60,21 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
       .finally(() => setStatusLoading(false));
   }, [open, token, isAr]);
 
+  const applyOwnerPayload = (data: OwnerPayoutSettings & { earnings?: OwnerEarningsSummary }) => {
+    setPayout({
+      accountHolder: data.accountHolder || '',
+      iban: data.iban || '',
+      bic: data.bic || '',
+      blz: data.blz || '',
+      bankName: data.bankName || '',
+      paypalEmail: data.paypalEmail || '',
+      updatedAt: data.updatedAt,
+    });
+    if (data.earnings) {
+      setEarnings(data.earnings);
+    }
+  };
+
   const loadPayout = async (bearer: string) => {
     const res = await fetch('/api/owner/payout', {
       headers: { Authorization: `Bearer ${bearer}` },
@@ -55,20 +83,18 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
       setToken(null);
       return;
     }
-    const data = (await res.json()) as OwnerPayoutSettings;
-    setPayout({
-      accountHolder: data.accountHolder || '',
-      iban: data.iban || '',
-      bic: data.bic || '',
-      bankName: data.bankName || '',
-      paypalEmail: data.paypalEmail || '',
-      updatedAt: data.updatedAt,
-    });
+    const data = (await res.json()) as OwnerPayoutSettings & { earnings?: OwnerEarningsSummary };
+    applyOwnerPayload(data);
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
+
+    if (!ownerEmail.trim() || !ownerEmail.includes('@')) {
+      setAuthError(isAr ? 'يرجى إدخال بريدكِ الإلكتروني الخاص.' : 'Please enter your private owner email.');
+      return;
+    }
 
     if (authMode === 'claim') {
       if (passcode.trim().length < 8) {
@@ -87,12 +113,12 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode }),
+        body: JSON.stringify({ email: ownerEmail.trim(), passcode }),
       });
       const data = (await res.json()) as { token?: string; error?: string };
       if (!res.ok || !data.token) {
         throw new Error(
-          isAr ? 'كلمة السر غير صحيحة.' : data.error || 'Authentication failed.'
+          isAr ? 'البريد الإلكتروني أو كلمة السر غير صحيحة.' : data.error || 'Authentication failed.'
         );
       }
       setToken(data.token);
@@ -121,22 +147,18 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
         },
         body: JSON.stringify(payout),
       });
-      const data = (await res.json()) as OwnerPayoutSettings & { error?: string };
+      const data = (await res.json()) as OwnerPayoutSettings & {
+        earnings?: OwnerEarningsSummary;
+        error?: string;
+      };
       if (!res.ok) {
         throw new Error(
           isAr
-            ? 'تأكدي من صيغة رقم الآيبان (يبدأ بحرفي الدولة مثل DE متبوعاً بالأرقام).'
+            ? 'تأكدي من صيغة رقم الآيبان (22 خانة لألمانيا، تبدأ بـ DE متبوعاً بالأرقام بدون تكرار).'
             : data.error || 'Could not save IBAN.'
         );
       }
-      setPayout({
-        accountHolder: data.accountHolder || '',
-        iban: data.iban || '',
-        bic: data.bic || '',
-        bankName: data.bankName || '',
-        paypalEmail: data.paypalEmail || '',
-        updatedAt: data.updatedAt,
-      });
+      applyOwnerPayload(data);
       setSaveNotice(true);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Save failed.');
@@ -153,7 +175,8 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
       }).catch(() => undefined);
     }
     setToken(null);
-    setPayout({ accountHolder: '', iban: '', bic: '', bankName: '', paypalEmail: '' });
+    setPayout({ accountHolder: '', iban: '', bic: '', blz: '', bankName: '', paypalEmail: '' });
+    setEarnings({ totalEur: 0, orderCount: 0, recentOrders: [] });
     onClose();
   };
 
@@ -173,8 +196,8 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
               </h2>
               <p className="text-xs text-[#4D6859]">
                 {isAr
-                  ? 'لا يرى الزبائن هذه اللوحة ولا رقم الآيبان أبداً — خاصة بكِ فقط.'
-                  : 'Never visible to customers — accessible only with your private owner passcode.'}
+                  ? 'لا يرى الزبائن هذه اللوحة ولا رقم الآيبان أبداً — خاصة بإيميلكِ وكلمة سركِ فقط.'
+                  : 'Never visible to customers — locked strictly to your owner email and passcode.'}
               </p>
             </div>
           </div>
@@ -198,11 +221,27 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
             <div className="p-3.5 rounded-xl bg-[#F0F7F3] border border-[#C6DFD0] text-xs sm:text-sm text-[#1E3529] leading-relaxed">
               {authMode === 'claim'
                 ? isAr
-                  ? 'أول دخول للمالك: اختاري كلمة سر خاصة بكِ (8 أحرف على الأقل) لقفل حساب الآيبان بحيث لا يستطيع أي زبون فتحه أو تغييره.'
-                  : 'First-time owner setup: choose a private passcode (8+ characters) to lock this payout vault exclusively to you.'
+                  ? 'أول دخول للمالك: أدخلي إيميلكِ الخاص واختاري كلمة سر قوية (8 أحرف على الأقل) لقفل لوحة الآيبان والأرباح بحيث لا يستطيع أي شخص آخر الدخول إليها.'
+                  : 'First-time owner setup: enter your private email and choose a strong passcode (8+ characters) to lock this vault exclusively to you.'
                 : isAr
-                  ? 'أدخلي كلمة سر المالك الخاصة لفتح إعدادات الآيبان واستلام الأرباح.'
-                  : 'Enter your private owner passcode to manage your payout IBAN.'}
+                  ? 'أدخلي إيميل المالك وكلمة السر الخاصة لفتح حساب البنك والأرباح.'
+                  : 'Enter your private owner email and passcode to unlock your payout vault.'}
+            </div>
+
+            <div>
+              <label htmlFor="owner-email" className="block text-xs font-semibold text-[#3F594A] mb-1.5">
+                {isAr ? 'إيميل المالك الخاص' : 'Owner Email'}
+              </label>
+              <input
+                id="owner-email"
+                type="email"
+                dir="ltr"
+                required
+                value={ownerEmail}
+                onChange={(e) => setOwnerEmail(e.target.value)}
+                placeholder="name@example.com"
+                className="w-full min-h-[46px] px-4 py-2 rounded-xl border border-[#D9E8DF] bg-[#F7FAF8] text-sm text-[#0F1F17] focus:outline-none focus:bg-white focus:border-green-700"
+              />
             </div>
 
             <div>
@@ -252,16 +291,37 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
               <span>
                 {authMode === 'claim'
                   ? isAr
-                    ? 'حفظ كلمة السر وفتح لوحة المالك'
-                    : 'Set Passcode & Open Vault'
+                    ? 'قفل اللوحة بإيميلي وكلمة سري'
+                    : 'Claim & Unlock Owner Vault'
                   : isAr
-                    ? 'فتح لوحة المالك'
+                    ? 'دخول المالك'
                     : 'Unlock Owner Vault'}
               </span>
             </button>
           </form>
         ) : (
           <div className="space-y-5">
+            {/* Private Owner Earnings Summary (Visible ONLY to Owner) */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-4 rounded-2xl bg-[#F0F7F3] border border-[#C6DFD0]">
+                <p className="text-xs font-medium text-[#3F594A] flex items-center gap-1.5">
+                  <Wallet className="w-4 h-4 text-green-700" />
+                  <span>{isAr ? 'إجمالي اشتراكات الجلسة' : 'Recorded Subscriptions'}</span>
+                </p>
+                <p className="text-2xl font-bold text-green-900 font-mono-num mt-1">
+                  {earnings.totalEur.toFixed(2)} €
+                </p>
+              </div>
+              <div className="p-4 rounded-2xl bg-[#F7FAF8] border border-[#D9E8DF]">
+                <p className="text-xs font-medium text-[#3F594A]">
+                  {isAr ? 'عدد عمليات الدفع' : 'Checkout Orders'}
+                </p>
+                <p className="text-2xl font-bold text-[#0F1F17] font-mono-num mt-1">
+                  {earnings.orderCount}
+                </p>
+              </div>
+            </div>
+
             <form onSubmit={handleSavePayout} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div className="sm:col-span-2">
@@ -294,7 +354,7 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
                       setSaveNotice(false);
                       setSaveError(null);
                     }}
-                    placeholder="DE89 3704 0044 0532 0130 00"
+                    placeholder="DE00 0000 0000 0000 0000 00"
                     className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#D9E8DF] bg-[#F7FAF8] font-mono-num text-sm text-[#0F1F17] focus:outline-none focus:bg-white focus:border-green-700"
                   />
                 </div>
@@ -317,8 +377,25 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
                 </div>
 
                 <div>
+                  <label htmlFor="priv-blz" className="block text-xs font-semibold text-[#3F594A] mb-1">
+                    {isAr ? 'رمز البنك (BLZ)' : 'Bank Code (BLZ)'}
+                  </label>
+                  <input
+                    id="priv-blz"
+                    type="text"
+                    dir="ltr"
+                    value={payout.blz}
+                    onChange={(e) => {
+                      setPayout((p) => ({ ...p, blz: e.target.value }));
+                      setSaveNotice(false);
+                    }}
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#D9E8DF] bg-[#F7FAF8] font-mono-num text-sm text-[#0F1F17] focus:outline-none focus:bg-white focus:border-green-700"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
                   <label htmlFor="priv-bank" className="block text-xs font-semibold text-[#3F594A] mb-1">
-                    {isAr ? 'اسم البنك' : 'Bank Name'}
+                    {isAr ? 'اسم البنك (مثال: Sparkasse Kassel)' : 'Bank Name'}
                   </label>
                   <input
                     id="priv-bank"
@@ -334,7 +411,7 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
 
                 <div className="sm:col-span-2">
                   <label htmlFor="priv-paypal" className="block text-xs font-semibold text-[#3F594A] mb-1">
-                    {isAr ? 'حساب PayPal Business المرتبط بنفس الآيبان (اختياري)' : 'PayPal Business Email (linked to your IBAN)'}
+                    {isAr ? 'إيميل PayPal Business المرتبط بحسابكِ البنكي (اختياري)' : 'PayPal Business Email (optional)'}
                   </label>
                   <input
                     id="priv-paypal"
@@ -361,7 +438,7 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
                   <Check className="w-4 h-4 text-green-700 shrink-0" />
                   <span>
                     {isAr
-                      ? 'تم حفظ الآيبان على السيرفر بشكل خاص بكِ فقط (مخفي تماماً عن الزبائن).'
+                      ? 'تم حفظ بيانات البنك على السيرفر بشكل خاص بكِ فقط (مخفية تماماً عن الزبائن).'
                       : 'Saved privately on the server (completely hidden from customers).'}
                   </span>
                 </p>
@@ -374,7 +451,7 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
                   className="min-h-[46px] px-5 py-2.5 rounded-xl bg-green-700 text-white hover:bg-green-800 font-bold text-sm flex items-center gap-2"
                 >
                   <Landmark className="w-4 h-4" />
-                  <span>{isAr ? 'حفظ الآيبان الخاص' : 'Save Private IBAN'}</span>
+                  <span>{isAr ? 'حفظ بيانات البنك الخاصة' : 'Save Private Bank Details'}</span>
                 </button>
 
                 <button
@@ -388,31 +465,45 @@ export const OwnerPayoutModal: React.FC<OwnerPayoutModalProps> = ({ open, uiLang
               </div>
             </form>
 
-            {/* Clear Private Guide: How ALL customer payments route to this single IBAN */}
+            {earnings.recentOrders.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-[#3F594A]">
+                  {isAr ? 'آخر عمليات الاشتراك المسجّلة:' : 'Recent Subscription Orders:'}
+                </p>
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {earnings.recentOrders.map((order) => (
+                    <div
+                      key={order.ref}
+                      className="px-3 py-2 rounded-xl bg-[#F7FAF8] border border-[#E6F0EA] flex items-center justify-between text-xs"
+                    >
+                      <span className="font-mono-num font-semibold text-[#0F1F17]">{order.ref}</span>
+                      <span className="text-[#4D6859]">{order.method}</span>
+                      <span className="font-bold text-green-800 font-mono-num">{order.amountEur} €</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="p-4 rounded-2xl bg-[#F7FAF8] border border-[#E6F0EA] space-y-2.5 text-xs sm:text-sm text-[#2A4235] leading-relaxed">
               <p className="font-bold text-[#0F1F17] flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-green-700 shrink-0" />
                 <span>
                   {isAr
-                    ? 'كيف تصل كل مدفوعات الزبائن (Apple Pay / PayPal / بطاقات / متاجر) إلى آيبانكِ فقط؟'
-                    : 'How all customer payments route directly to your IBAN:'}
+                    ? 'لتحويل الأموال فعلياً وتلقائياً إلى حسابكِ في Sparkasse:'
+                    : 'To receive real payouts automatically in your Sparkasse account:'}
                 </span>
               </p>
               <ol className="list-decimal list-inside space-y-1.5">
                 <li>
                   {isAr
-                    ? 'لحفظ الآيبان بشكل دائم بعد إعادة تشغيل السيرفر، ضعيه أيضاً في Settings → Secrets باسم OWNER_IBAN و OWNER_ACCOUNT_HOLDER و OWNER_ADMIN_PASSCODE.'
-                    : 'For permanent server persistence, also set OWNER_IBAN, OWNER_ACCOUNT_HOLDER, and OWNER_ADMIN_PASSCODE in Settings → Secrets.'}
+                    ? 'للحفظ الدائم بعد إعادة تشغيل السيرفر، ضعي OWNER_EMAIL و OWNER_ADMIN_PASSCODE و OWNER_IBAN و OWNER_BIC و OWNER_BLZ في Settings → Secrets.'
+                    : 'For permanent storage across restarts, add OWNER_EMAIL, OWNER_ADMIN_PASSCODE, OWNER_IBAN, OWNER_BIC, and OWNER_BLZ in Settings → Secrets.'}
                 </li>
                 <li>
                   {isAr
-                    ? 'آيفون (App Store) وسامسونج/أندرويد (Google Play): ضعي نفس رقم الآيبان في حساب Apple Developer و Google Play Console فتتحوّل كل الاشتراكات شهرياً إلى حسابكِ البنكي.'
-                    : 'iPhone (App Store) & Samsung/Android (Google Play): enter this same IBAN in App Store Connect & Google Play Console for automatic monthly payouts.'}
-                </li>
-                <li>
-                  {isAr
-                    ? 'الدفع على الموقع (PayPal / Visa / Mastercard / Klarna / SEPA): اربطي نفس الآيبان بحساب Stripe و PayPal Business فتصل كل المدفوعات تلقائياً إلى آيبانكِ دون أن يرى الزبون رقم حسابكِ البنكي.'
-                    : 'Web payments (PayPal, Visa/Mastercard, Klarna, SEPA): connect this IBAN to Stripe & PayPal Business so all funds settle automatically without exposing your IBAN.'}
+                    ? 'اربطي نفس الآيبان ورمز BIC في Stripe أو PayPal Business لمدفوعات الموقع، وفي App Store Connect و Google Play Console لاشتراكات الآيفون والسامسونج.'
+                    : 'Link the same IBAN & BIC in Stripe / PayPal Business for web checkout, and in App Store Connect & Google Play Console for iPhone & Android subscriptions.'}
                 </li>
               </ol>
             </div>

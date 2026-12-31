@@ -266,26 +266,38 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// --- PRIVATE OWNER-ONLY PAYOUT & ADMIN API (Never exposed to customers) ---
+// --- PRIVATE OWNER-ONLY PAYOUT & EARNINGS API (Never exposed to customers) ---
 interface ServerOwnerPayout {
   accountHolder: string;
   iban: string;
   bic: string;
+  blz: string;
   bankName: string;
   paypalEmail: string;
   updatedAt: number | null;
+}
+
+interface ServerOrderRecord {
+  ref: string;
+  plan: 'basic_8eur' | 'plus_15eur';
+  amountEur: number;
+  method: string;
+  country: string;
+  createdAt: number;
 }
 
 const serverOwnerPayout: ServerOwnerPayout = {
   accountHolder: (process.env.OWNER_ACCOUNT_HOLDER || '').trim(),
   iban: (process.env.OWNER_IBAN || '').replace(/\s+/g, '').toUpperCase(),
   bic: (process.env.OWNER_BIC || '').trim().toUpperCase(),
+  blz: (process.env.OWNER_BLZ || '').replace(/\s+/g, ''),
   bankName: (process.env.OWNER_BANK_NAME || '').trim(),
   paypalEmail: (process.env.OWNER_PAYPAL_EMAIL || '').trim(),
   updatedAt: process.env.OWNER_IBAN ? Date.now() : null,
 };
 
-let claimedOwnerCred: { salt: string; hashHex: string } | null = null;
+const OWNER_ORDERS: ServerOrderRecord[] = [];
+let claimedOwnerCred: { email: string; salt: string; hashHex: string } | null = null;
 const OWNER_SESSIONS = new Map<string, number>();
 const OWNER_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 
@@ -293,16 +305,30 @@ function hasEnvOwnerPasscode(): boolean {
   return Boolean(process.env.OWNER_ADMIN_PASSCODE && process.env.OWNER_ADMIN_PASSCODE.trim().length >= 4);
 }
 
-function verifyOwnerPasscode(candidate: string): boolean {
-  const input = candidate.trim();
-  if (!input) return false;
+function getEnvOwnerEmail(): string {
+  return (process.env.OWNER_EMAIL || '').trim().toLowerCase();
+}
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function verifyOwnerCredentials(candidateEmail: string, candidatePasscode: string): boolean {
+  const email = candidateEmail.trim().toLowerCase();
+  const passcode = candidatePasscode.trim();
+  if (!passcode || !email) return false;
+
   if (hasEnvOwnerPasscode()) {
-    const expectedHash = crypto.createHash('sha256').update(process.env.OWNER_ADMIN_PASSCODE!.trim()).digest();
-    const candidateHash = crypto.createHash('sha256').update(input).digest();
-    return crypto.timingSafeEqual(expectedHash, candidateHash);
+    const envEmail = getEnvOwnerEmail();
+    if (envEmail && !timingSafeEqualString(email, envEmail)) return false;
+    return timingSafeEqualString(passcode, process.env.OWNER_ADMIN_PASSCODE!.trim());
   }
+
   if (!claimedOwnerCred) return false;
-  const derived = crypto.scryptSync(input, claimedOwnerCred.salt, 64);
+  if (!timingSafeEqualString(email, claimedOwnerCred.email)) return false;
+  const derived = crypto.scryptSync(passcode, claimedOwnerCred.salt, 64);
   const stored = Buffer.from(claimedOwnerCred.hashHex, 'hex');
   return derived.length === stored.length && crypto.timingSafeEqual(derived, stored);
 }
@@ -344,6 +370,39 @@ function formatIbanGroups(raw: string): string {
   return cleaned.replace(/(.{4})/g, '$1 ').trim();
 }
 
+// Public customer checkout endpoint — records order for owner ledger ONLY, never returns owner IBAN
+app.post('/api/billing/subscribe', (req, res) => {
+  const { plan = 'basic_8eur', method = 'apple_pay', country = 'DE' } = req.body as {
+    plan?: string;
+    method?: string;
+    country?: string;
+  };
+  const validPlan: 'basic_8eur' | 'plus_15eur' = plan === 'plus_15eur' ? 'plus_15eur' : 'basic_8eur';
+  const allowedMethods = new Set(['apple_pay', 'google_pay', 'paypal', 'card', 'sepa', 'klarna']);
+  const validMethod = allowedMethods.has(method) ? method : 'apple_pay';
+  const validCountry = typeof country === 'string' ? country.trim().slice(0, 12) : 'DE';
+  const amountEur = validPlan === 'plus_15eur' ? 15 : 8;
+  const ref = `TRJ-${Date.now().toString(36).toUpperCase()}`;
+
+  OWNER_ORDERS.unshift({
+    ref,
+    plan: validPlan,
+    amountEur,
+    method: validMethod,
+    country: validCountry,
+    createdAt: Date.now(),
+  });
+  if (OWNER_ORDERS.length > 200) OWNER_ORDERS.pop();
+
+  res.json({
+    ok: true,
+    ref,
+    plan: validPlan,
+    amountEur,
+    method: validMethod,
+  });
+});
+
 app.get('/api/owner/status', (_req, res) => {
   const envConfigured = hasEnvOwnerPasscode();
   const mode = envConfigured || claimedOwnerCred ? 'login' : 'claim';
@@ -356,27 +415,33 @@ app.get('/api/owner/status', (_req, res) => {
 
 app.post('/api/owner/claim', (req, res) => {
   if (hasEnvOwnerPasscode() || claimedOwnerCred) {
-    res.status(409).json({ error: 'Owner password is already configured.' });
+    res.status(409).json({ error: 'Owner credentials are already configured.' });
     return;
   }
-  const { passcode } = req.body as { passcode?: string };
-  const clean = typeof passcode === 'string' ? passcode.trim() : '';
-  if (clean.length < 8 || clean.length > 128) {
+  const { email, passcode } = req.body as { email?: string; passcode?: string };
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const cleanPass = typeof passcode === 'string' ? passcode.trim() : '';
+  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    res.status(400).json({ error: 'Valid owner email is required.' });
+    return;
+  }
+  if (cleanPass.length < 8 || cleanPass.length > 128) {
     res.status(400).json({ error: 'Passcode must be between 8 and 128 characters.' });
     return;
   }
   const salt = crypto.randomBytes(16).toString('hex');
-  const hashHex = crypto.scryptSync(clean, salt, 64).toString('hex');
-  claimedOwnerCred = { salt, hashHex };
+  const hashHex = crypto.scryptSync(cleanPass, salt, 64).toString('hex');
+  claimedOwnerCred = { email: cleanEmail, salt, hashHex };
   const token = issueOwnerToken();
   res.json({ token });
 });
 
 app.post('/api/owner/login', (req, res) => {
-  const { passcode } = req.body as { passcode?: string };
-  const clean = typeof passcode === 'string' ? passcode.trim() : '';
-  if (!verifyOwnerPasscode(clean)) {
-    res.status(401).json({ error: 'Invalid owner passcode.' });
+  const { email, passcode } = req.body as { email?: string; passcode?: string };
+  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const cleanPass = typeof passcode === 'string' ? passcode.trim() : '';
+  if (!verifyOwnerCredentials(cleanEmail, cleanPass)) {
+    res.status(401).json({ error: 'Invalid owner email or passcode.' });
     return;
   }
   const token = issueOwnerToken();
@@ -390,19 +455,26 @@ app.post('/api/owner/logout', (req, res) => {
 });
 
 app.get('/api/owner/payout', requireOwnerAuth, (_req, res) => {
+  const totalEur = OWNER_ORDERS.reduce((sum, o) => sum + o.amountEur, 0);
   res.json({
     accountHolder: serverOwnerPayout.accountHolder,
     iban: formatIbanGroups(serverOwnerPayout.iban),
     bic: serverOwnerPayout.bic,
+    blz: serverOwnerPayout.blz,
     bankName: serverOwnerPayout.bankName,
     paypalEmail: serverOwnerPayout.paypalEmail,
     updatedAt: serverOwnerPayout.updatedAt,
     fromEnv: Boolean(process.env.OWNER_IBAN),
+    earnings: {
+      totalEur,
+      orderCount: OWNER_ORDERS.length,
+      recentOrders: OWNER_ORDERS.slice(0, 15),
+    },
   });
 });
 
 app.put('/api/owner/payout', requireOwnerAuth, (req, res) => {
-  const { accountHolder, iban, bic, bankName, paypalEmail } = req.body as Partial<ServerOwnerPayout>;
+  const { accountHolder, iban, bic, blz, bankName, paypalEmail } = req.body as Partial<ServerOwnerPayout>;
   const cleanedIban = typeof iban === 'string' ? iban.replace(/\s+/g, '').toUpperCase() : '';
   if (cleanedIban && !/^[A-Z]{2}[0-9A-Z]{13,32}$/.test(cleanedIban)) {
     res.status(400).json({ error: 'Invalid IBAN format.' });
@@ -411,18 +483,26 @@ app.put('/api/owner/payout', requireOwnerAuth, (req, res) => {
   serverOwnerPayout.accountHolder = typeof accountHolder === 'string' ? accountHolder.trim().slice(0, 120) : '';
   serverOwnerPayout.iban = cleanedIban;
   serverOwnerPayout.bic = typeof bic === 'string' ? bic.trim().toUpperCase().slice(0, 20) : '';
+  serverOwnerPayout.blz = typeof blz === 'string' ? blz.replace(/\s+/g, '').slice(0, 20) : '';
   serverOwnerPayout.bankName = typeof bankName === 'string' ? bankName.trim().slice(0, 100) : '';
   serverOwnerPayout.paypalEmail = typeof paypalEmail === 'string' ? paypalEmail.trim().slice(0, 120) : '';
   serverOwnerPayout.updatedAt = Date.now();
 
+  const totalEur = OWNER_ORDERS.reduce((sum, o) => sum + o.amountEur, 0);
   res.json({
     accountHolder: serverOwnerPayout.accountHolder,
     iban: formatIbanGroups(serverOwnerPayout.iban),
     bic: serverOwnerPayout.bic,
+    blz: serverOwnerPayout.blz,
     bankName: serverOwnerPayout.bankName,
     paypalEmail: serverOwnerPayout.paypalEmail,
     updatedAt: serverOwnerPayout.updatedAt,
     fromEnv: false,
+    earnings: {
+      totalEur,
+      orderCount: OWNER_ORDERS.length,
+      recentOrders: OWNER_ORDERS.slice(0, 15),
+    },
   });
 });
 
