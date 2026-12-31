@@ -1,0 +1,6 @@
+{
+  "name": "ترجمان — Tarjuman AI Translator",
+  "description": "Multilingual AI translator for text, real-time voice conversations, camera & PDF documents, and a guided voice assistant with Arabic RTL, German, and English support.",
+  "requestFramePermissions": ["microphone", "camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
