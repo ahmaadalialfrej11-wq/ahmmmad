@@ -5,6 +5,7 @@ import {
   HelpCircle,
   Home,
   Languages,
+  Lock,
   MessageSquare,
   Mic,
   MoreVertical,
@@ -36,6 +37,7 @@ import { AssistantView } from './components/AssistantView';
 import { BillingPaymentView } from './components/BillingPaymentView';
 import { AccountPrivacyView } from './components/AccountPrivacyView';
 import { UsageGuideDrawer } from './components/UsageGuideDrawer';
+import { OwnerPayoutModal } from './components/OwnerPayoutModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -56,6 +58,10 @@ export default function App() {
   const [vaultItems, setVaultItems] = useState<VaultItem[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [ownerModalOpen, setOwnerModalOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('owner') === '1';
+  });
   const [cameraTrigger, setCameraTrigger] = useState(0);
   const [emblemError, setEmblemError] = useState(false);
 
@@ -168,6 +174,11 @@ export default function App() {
           }}
         />
         <OfflineIndicator uiLang={uiLang} />
+        <OwnerPayoutModal
+          open={ownerModalOpen}
+          uiLang={uiLang}
+          onClose={() => setOwnerModalOpen(false)}
+        />
       </>
     );
   }
@@ -321,13 +332,23 @@ export default function App() {
       <footer className="border-t border-[#E6F0EA] bg-white">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#4D6859]">
           <span>{t.disclaimerShort}</span>
-          <button
-            type="button"
-            onClick={() => setActiveTab('billing')}
-            className="text-green-800 font-semibold hover:underline whitespace-nowrap"
-          >
-            {t.nav.billing}
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setActiveTab('billing')}
+              className="text-green-800 font-semibold hover:underline whitespace-nowrap"
+            >
+              {t.nav.billing}
+            </button>
+            <button
+              type="button"
+              onClick={() => setOwnerModalOpen(true)}
+              aria-label="Private access"
+              className="p-1.5 rounded-lg text-[#9DB5A7] hover:text-green-800 hover:bg-[#F0F7F3] transition-colors"
+            >
+              <Lock className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </footer>
 
@@ -464,6 +485,13 @@ export default function App() {
         currentTab={activeTab}
         onClose={() => setGuideOpen(false)}
         onExecuteAction={handleExecuteGuideAction}
+      />
+
+      {/* Private Owner-Only Payout Modal */}
+      <OwnerPayoutModal
+        open={ownerModalOpen}
+        uiLang={uiLang}
+        onClose={() => setOwnerModalOpen(false)}
       />
 
       {/* Offline Status Banner */}

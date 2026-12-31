@@ -278,18 +278,6 @@ export const AccountPrivacyView: React.FC<AccountPrivacyViewProps> = ({
         </section>
       </div>
 
-      {/* Store Publishing & Owner Action Guide */}
-      <section className="bg-white border border-[#D9E8DF] rounded-2xl p-5 sm:p-6 space-y-3">
-        <h2 className="text-base sm:text-lg font-bold text-[#0F1F17]">{t.roadmapTitle}</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm text-[#2A4235] leading-relaxed">
-          {t.roadmapSteps.map((step, idx) => (
-            <div key={idx} className="p-3.5 rounded-xl bg-[#F7FAF8] border border-[#E6F0EA]">
-              {step}
-            </div>
-          ))}
-        </div>
-      </section>
-
       {/* Confirm Account Deletion Modal */}
       {confirmDeleteOpen && (
         <div className="fixed inset-0 z-50 bg-[#0F1F17]/50 backdrop-blur-sm flex items-center justify-center p-4">

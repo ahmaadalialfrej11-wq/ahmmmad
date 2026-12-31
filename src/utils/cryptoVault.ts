@@ -1,11 +1,11 @@
-import type { DailyUsage, OwnerPayoutSettings, UserProfile, VaultItem } from '../types';
+import type { DailyUsage, UserProfile, VaultItem } from '../types';
 
 const VAULT_STORAGE_KEY = 'tarjuman_encrypted_vault_v1';
 const CRYPTO_KEY_STORAGE = 'tarjuman_device_aes_key_v1';
 const PROFILE_STORAGE_KEY = 'tarjuman_user_profile_v1';
 const USAGE_STORAGE_KEY = 'tarjuman_daily_usage_v1';
 const PREFS_STORAGE_KEY = 'tarjuman_ui_prefs_v1';
-const OWNER_PAYOUT_STORAGE_KEY = 'tarjuman_owner_payout_v1';
+const LEGACY_OWNER_PAYOUT_KEY = 'tarjuman_owner_payout_v1';
 
 export const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 export const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
@@ -103,6 +103,7 @@ export async function saveEncryptedVault(items: VaultItem[]): Promise<void> {
 export function loadUserProfile(): UserProfile {
   const now = Date.now();
   try {
+    localStorage.removeItem(LEGACY_OWNER_PAYOUT_KEY);
     const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<UserProfile>;
@@ -186,42 +187,10 @@ export function saveUiPrefs(prefs: { uiLang: 'ar' | 'de' | 'en'; largeText: bool
   localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
 }
 
-export function loadOwnerPayoutSettings(): OwnerPayoutSettings {
-  try {
-    const raw = localStorage.getItem(OWNER_PAYOUT_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<OwnerPayoutSettings>;
-      return {
-        accountHolder: parsed.accountHolder || '',
-        iban: parsed.iban || '',
-        bic: parsed.bic || '',
-        bankName: parsed.bankName || '',
-        paypalEmail: parsed.paypalEmail || '',
-        updatedAt: parsed.updatedAt,
-      };
-    }
-  } catch {
-    // ignore
-  }
-  return {
-    accountHolder: '',
-    iban: '',
-    bic: '',
-    bankName: '',
-    paypalEmail: '',
-  };
-}
-
-export function saveOwnerPayoutSettings(settings: OwnerPayoutSettings): void {
-  localStorage.setItem(
-    OWNER_PAYOUT_STORAGE_KEY,
-    JSON.stringify({ ...settings, updatedAt: Date.now() })
-  );
-}
-
 export function purgeAllUserData(): void {
   localStorage.removeItem(VAULT_STORAGE_KEY);
   localStorage.removeItem(CRYPTO_KEY_STORAGE);
   localStorage.removeItem(PROFILE_STORAGE_KEY);
   localStorage.removeItem(USAGE_STORAGE_KEY);
+  localStorage.removeItem(LEGACY_OWNER_PAYOUT_KEY);
 }
