@@ -44,6 +44,15 @@ export interface DailyUsage {
   count: number;
 }
 
+export interface OwnerPayoutSettings {
+  accountHolder: string;
+  iban: string;
+  bic: string;
+  bankName: string;
+  paypalEmail: string;
+  updatedAt?: number;
+}
+
 export interface AssistantMessage {
   id: string;
   role: 'user' | 'assistant';

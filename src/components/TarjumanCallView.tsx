@@ -3,12 +3,16 @@ import {
   AlertTriangle,
   BookmarkCheck,
   BookmarkPlus,
+  Eye,
   Loader2,
   Mic,
   MicOff,
   Phone,
   PhoneOff,
+  SwitchCamera,
   UserRound,
+  Video,
+  VideoOff,
   Volume2,
 } from 'lucide-react';
 import { COPY } from '../i18n';
@@ -42,6 +46,8 @@ export const TarjumanCallView: React.FC<TarjumanCallViewProps> = ({
   const [callLang, setCallLang] = useState<'ar' | 'de' | 'en' | 'multi'>('multi');
   const [callStatus, setCallStatus] = useState<'idle' | 'connecting' | 'active'>('idle');
   const [muted, setMuted] = useState(false);
+  const [cameraOn, setCameraOn] = useState(false);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [turns, setTurns] = useState<CallTurn[]>([]);
@@ -53,6 +59,9 @@ export const TarjumanCallView: React.FC<TarjumanCallViewProps> = ({
 
   const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const videoStreamRef = useRef<MediaStream | null>(null);
+  const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const videoTimerRef = useRef<number | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const playerRef = useRef<Pcm24kPlayer | null>(null);
   const mutedRef = useRef(false);
@@ -62,7 +71,88 @@ export const TarjumanCallView: React.FC<TarjumanCallViewProps> = ({
 
   mutedRef.current = muted;
 
+  const stopVideoFeed = () => {
+    if (videoTimerRef.current) {
+      window.clearInterval(videoTimerRef.current);
+      videoTimerRef.current = null;
+    }
+    if (videoStreamRef.current) {
+      videoStreamRef.current.getTracks().forEach((track) => track.stop());
+      videoStreamRef.current = null;
+    }
+    if (videoElRef.current) {
+      videoElRef.current.srcObject = null;
+    }
+    setCameraOn(false);
+  };
+
+  const startVideoFeed = async (preferredFacing: 'environment' | 'user') => {
+    stopVideoFeed();
+    try {
+      let vStream: MediaStream;
+      try {
+        vStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: preferredFacing },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
+        });
+      } catch {
+        vStream = await navigator.mediaDevices.getUserMedia({ video: true });
+      }
+      videoStreamRef.current = vStream;
+      setCameraOn(true);
+      setFacingMode(preferredFacing);
+
+      // Attach stream once video element mounts and send 1 FPS JPEG frames to Gemini Live
+      window.setTimeout(() => {
+        if (videoElRef.current && videoStreamRef.current) {
+          videoElRef.current.srcObject = videoStreamRef.current;
+          void videoElRef.current.play().catch(() => undefined);
+        }
+      }, 60);
+
+      const canvas = document.createElement('canvas');
+      videoTimerRef.current = window.setInterval(() => {
+        const video = videoElRef.current;
+        const ws = wsRef.current;
+        if (!video || !ws || ws.readyState !== WebSocket.OPEN) return;
+        if (video.readyState < 2 || video.videoWidth === 0) return;
+
+        const maxW = 640;
+        const scale = Math.min(1, maxW / video.videoWidth);
+        canvas.width = Math.round(video.videoWidth * scale);
+        canvas.height = Math.round(video.videoHeight * scale);
+        const c2d = canvas.getContext('2d');
+        if (!c2d) return;
+        c2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+        const base64 = dataUrl.split(',')[1];
+        if (base64) {
+          ws.send(JSON.stringify({ video: base64 }));
+        }
+      }, 1000);
+    } catch {
+      setError(
+        uiLang === 'ar'
+          ? 'تعذّر فتح الكاميرا — يرجى السماح بإذن الكاميرا لتشغيل مكالمة الفيديو.'
+          : 'Camera permission was denied or unavailable.'
+      );
+      stopVideoFeed();
+    }
+  };
+
+  // Keep video preview attached if React re-renders the <video> node
+  useEffect(() => {
+    if (cameraOn && videoElRef.current && videoStreamRef.current && videoElRef.current.srcObject !== videoStreamRef.current) {
+      videoElRef.current.srcObject = videoStreamRef.current;
+      void videoElRef.current.play().catch(() => undefined);
+    }
+  }, [cameraOn, callStatus]);
+
   const stopCall = () => {
+    stopVideoFeed();
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
@@ -116,7 +206,7 @@ export const TarjumanCallView: React.FC<TarjumanCallViewProps> = ({
     return `${m}:${s}`;
   };
 
-  const startCall = async () => {
+  const startCall = async (withVideo: boolean) => {
     if (!canConsumeAction()) {
       setError(COPY[uiLang].usageLimitReached);
       return;
@@ -136,8 +226,12 @@ export const TarjumanCallView: React.FC<TarjumanCallViewProps> = ({
       const player = new Pcm24kPlayer();
       playerRef.current = player;
 
+      if (withVideo) {
+        await startVideoFeed('environment');
+      }
+
       const wsUrl = getWsUrl(
-        `/ws/live-assistant?persona=tarjuman&voice=${encodeURIComponent(selectedVoice)}&callLang=${encodeURIComponent(callLang)}&uiLang=${encodeURIComponent(uiLang)}`
+        `/ws/live-assistant?persona=tarjuman&voice=${encodeURIComponent(selectedVoice)}&callLang=${encodeURIComponent(callLang)}&uiLang=${encodeURIComponent(uiLang)}&video=${withVideo ? '1' : '0'}`
       );
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
@@ -209,18 +303,32 @@ export const TarjumanCallView: React.FC<TarjumanCallViewProps> = ({
       };
 
       ws.onerror = () => {
-        setError('Could not connect voice call. Please try again.');
+        setError('Could not connect call. Please try again.');
         stopCall();
       };
 
       ws.onclose = () => {
+        stopVideoFeed();
         setCallStatus('idle');
         setIsSpeaking(false);
       };
     } catch {
-      setError('Microphone permission is required for a voice call with Tarjuman.');
+      setError('Microphone permission is required for a voice or video call with Tarjuman.');
       stopCall();
     }
+  };
+
+  const handleToggleCamera = () => {
+    if (cameraOn) {
+      stopVideoFeed();
+    } else {
+      void startVideoFeed(facingMode);
+    }
+  };
+
+  const handleFlipCamera = () => {
+    const nextFacing = facingMode === 'environment' ? 'user' : 'environment';
+    void startVideoFeed(nextFacing);
   };
 
   const handleSaveTranscript = async () => {
@@ -250,35 +358,64 @@ export const TarjumanCallView: React.FC<TarjumanCallViewProps> = ({
         <p className="text-sm sm:text-base text-[#3F594A] max-w-xl mx-auto">{t.subtitle}</p>
       </div>
 
-      {/* Natural Phone Call Card */}
+      {/* Natural Voice + Live AI Video Inspection & Repair Card */}
       <div className="bg-white border border-[#D9E8DF] rounded-3xl p-6 sm:p-8 flex flex-col items-center text-center space-y-6 shadow-xs">
-        {/* Tarjuman AI Avatar with Calm Breathing Ring during Live Call */}
-        <div className="relative flex items-center justify-center">
-          {callStatus === 'active' && (
-            <>
-              <span
-                className={`absolute w-40 h-40 rounded-full border-2 border-green-500/40 ${
-                  isSpeaking ? 'animate-ping' : 'animate-pulse'
-                }`}
+        {/* Live Video Stream Preview when Camera is ON, otherwise Tarjuman AI Avatar */}
+        {cameraOn ? (
+          <div className="w-full max-w-md space-y-2.5">
+            <div className="relative w-full aspect-[4/3] rounded-2xl overflow-hidden border-2 border-green-700 bg-[#0F1F17] shadow-md">
+              <video
+                ref={videoElRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover"
               />
-              <span className="absolute w-36 h-36 rounded-full bg-green-100/70" />
-            </>
-          )}
-
-          <div className="relative z-10 w-28 h-28 sm:w-32 sm:h-32 rounded-full overflow-hidden border-4 border-green-700 bg-[#F0F7F3] flex items-center justify-center shadow-md">
-            {!avatarError ? (
-              <img
-                src={TARJUMAN_PORTRAIT}
-                alt={t.personaName}
-                referrerPolicy="no-referrer"
-                onError={() => setAvatarError(true)}
-                className="w-full h-full object-cover object-top scale-125"
-              />
-            ) : (
-              <UserRound className="w-12 h-12 text-green-700" />
-            )}
+              <div className="absolute top-3 start-3 px-3 py-1.5 rounded-xl bg-[#0F1F17]/75 backdrop-blur-xs text-white text-xs font-semibold flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5 text-green-400 shrink-0" />
+                <span>{t.videoLiveBadge}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleFlipCamera}
+                title={t.flipCameraBtn}
+                aria-label={t.flipCameraBtn}
+                className="absolute top-3 end-3 min-h-[40px] min-w-[40px] px-2.5 rounded-xl bg-white/90 text-green-900 hover:bg-white flex items-center justify-center gap-1.5 text-xs font-bold shadow-xs"
+              >
+                <SwitchCamera className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">{t.flipCameraBtn}</span>
+              </button>
+            </div>
+            <p className="text-xs text-[#3F594A]">{t.videoHint}</p>
           </div>
-        </div>
+        ) : (
+          <div className="relative flex items-center justify-center">
+            {callStatus === 'active' && (
+              <>
+                <span
+                  className={`absolute w-40 h-40 rounded-full border-2 border-green-500/40 ${
+                    isSpeaking ? 'animate-ping' : 'animate-pulse'
+                  }`}
+                />
+                <span className="absolute w-36 h-36 rounded-full bg-green-100/70" />
+              </>
+            )}
+
+            <div className="relative z-10 w-28 h-28 sm:w-32 sm:h-32 rounded-full overflow-hidden border-4 border-green-700 bg-[#F0F7F3] flex items-center justify-center shadow-md">
+              {!avatarError ? (
+                <img
+                  src={TARJUMAN_PORTRAIT}
+                  alt={t.personaName}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarError(true)}
+                  className="w-full h-full object-cover object-top scale-125"
+                />
+              ) : (
+                <UserRound className="w-12 h-12 text-green-700" />
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Persona Name & Live Timer */}
         <div className="space-y-1">
@@ -366,38 +503,62 @@ export const TarjumanCallView: React.FC<TarjumanCallViewProps> = ({
           </div>
         )}
 
-        {/* Primary Phone Controls */}
-        <div className="flex items-center justify-center gap-4 pt-2">
+        {/* Primary Voice & Video Call Controls */}
+        <div className="flex flex-wrap items-center justify-center gap-3 pt-2 w-full">
           {callStatus === 'idle' ? (
-            <button
-              type="button"
-              onClick={startCall}
-              className="min-h-[58px] px-8 py-3.5 rounded-full bg-green-700 text-white hover:bg-green-800 font-bold text-base sm:text-lg flex items-center gap-3 shadow-md transition-colors"
-            >
-              <Phone className="w-5 h-5" />
-              <span>{t.startCallBtn}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void startCall(false)}
+                className="min-h-[56px] px-7 py-3.5 rounded-full bg-green-700 text-white hover:bg-green-800 font-bold text-sm sm:text-base flex items-center justify-center gap-2.5 shadow-md transition-colors"
+              >
+                <Phone className="w-5 h-5 shrink-0" />
+                <span>{t.startCallBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void startCall(true)}
+                className="min-h-[56px] px-7 py-3.5 rounded-full bg-white border-2 border-green-700 text-green-800 hover:bg-[#F0F7F3] font-bold text-sm sm:text-base flex items-center justify-center gap-2.5 shadow-xs transition-colors"
+              >
+                <Video className="w-5 h-5 shrink-0" />
+                <span>{t.startVideoCallBtn}</span>
+              </button>
+            </>
           ) : (
             <>
               <button
                 type="button"
+                onClick={handleToggleCamera}
+                className={`min-h-[54px] px-5 py-3 rounded-full border font-semibold text-sm flex items-center gap-2 transition-colors ${
+                  cameraOn
+                    ? 'bg-green-700 border-green-700 text-white hover:bg-green-800'
+                    : 'bg-[#F0F7F3] border-[#C6DFD0] text-green-900 hover:bg-green-100'
+                }`}
+              >
+                {cameraOn ? <VideoOff className="w-5 h-5 shrink-0" /> : <Video className="w-5 h-5 shrink-0" />}
+                <span>{cameraOn ? t.cameraOffBtn : t.cameraOnBtn}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setMuted((prev) => !prev)}
-                className={`min-h-[56px] px-5 py-3 rounded-full border font-semibold text-sm flex items-center gap-2 transition-colors ${
+                className={`min-h-[54px] px-5 py-3 rounded-full border font-semibold text-sm flex items-center gap-2 transition-colors ${
                   muted
                     ? 'bg-amber-50 border-amber-300 text-amber-900'
                     : 'bg-[#F0F7F3] border-[#C6DFD0] text-green-900 hover:bg-green-100'
                 }`}
               >
-                {muted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                {muted ? <MicOff className="w-5 h-5 shrink-0" /> : <Mic className="w-5 h-5 shrink-0" />}
                 <span>{muted ? t.unmuteBtn : t.muteBtn}</span>
               </button>
 
               <button
                 type="button"
                 onClick={stopCall}
-                className="min-h-[56px] px-7 py-3 rounded-full bg-rose-600 text-white hover:bg-rose-700 font-bold text-sm sm:text-base flex items-center gap-2 shadow-md transition-colors"
+                className="min-h-[54px] px-7 py-3 rounded-full bg-rose-600 text-white hover:bg-rose-700 font-bold text-sm sm:text-base flex items-center gap-2 shadow-md transition-colors"
               >
-                <PhoneOff className="w-5 h-5" />
+                <PhoneOff className="w-5 h-5 shrink-0" />
                 <span>{t.endCallBtn}</span>
               </button>
             </>

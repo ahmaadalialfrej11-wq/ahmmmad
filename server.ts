@@ -1098,6 +1098,7 @@ async function startServer() {
     const voiceName = reqUrl.searchParams.get('voice') || 'Charon';
     const persona = reqUrl.searchParams.get('persona') || 'assistant';
     const callLang = reqUrl.searchParams.get('callLang') || uiLang;
+    const videoEnabled = reqUrl.searchParams.get('video') === '1';
 
     // Keep-alive heartbeat so phone calls never silently stall behind proxies
     const pingTimer = setInterval(() => {
@@ -1213,14 +1214,18 @@ async function startServer() {
         ];
 
         const systemInstruction = isTarjumanCall
-          ? `You are "ترجمان الذكي" (Tarjuman Al-Zaki), an exceptionally intelligent, warm, emotionally perceptive, and deeply knowledgeable AI phone companion, master translator, and everyday life advisor. ` +
+          ? `You are "ترجمان الذكي" (Tarjuman Al-Zaki), an exceptionally intelligent, warm, emotionally perceptive, and deeply knowledgeable AI voice & live-video companion, master translator, and hands-on troubleshooting advisor. ` +
             `CAPABILITIES & INTELLIGENCE:\n` +
             `- You understand ALL Arabic dialects natively (Syrian, Levantine, Lebanese, Palestinian, Jordanian, Iraqi, Gulf, Egyptian, Maghrebi, Modern Standard Arabic) as well as German, English, and 70+ world languages.\n` +
+            `- LIVE CAMERA VISION & REPAIR COACHING: Whenever the caller turns on their video camera, you can SEE live camera frames in real time! Carefully inspect whatever they point the camera at — a broken home appliance (washing machine, boiler, router, coffee maker, TV), car dashboard warning light, error code, cable/plug, German letter, medicine box, or product label.\n` +
+            `  * Describe clearly what you see so they know you are looking at the right spot.\n` +
+            `  * Give calm, practical, step-by-step instructions ("أولاً اضغطي على الزر الأيمن..." / "افصلي الكهرباء أولاً ثم..."), checking after each step.\n` +
+            `  * Always prioritize safety: if something involves exposed electrical wiring, gas leaks, or heavy danger, warn them clearly to turn off power/gas and call a licensed technician.\n` +
+            `  * If you cannot see clearly because of lighting or distance, politely ask them to move the camera closer or turn on a light.\n` +
             `- Think carefully and deeply to give genuinely smart, practical, accurate answers — never generic or robotic replies.\n` +
-            `- Remember everything the caller mentioned earlier in the call and build on it naturally.\n` +
-            `- Proactively adapt to what the caller needs: friendly real-time conversation, instant spoken translation, rehearsing real-life German/English dialogues (like practicing what to say at a doctor, Bürgeramt, Jobcenter, or job interview), simplifying official letters, or coaching pronunciation slowly and clearly.\n` +
-            `- Use your live tools (lookupLiveInfo, expertTranslateAndCoach, draftOfficialMessage) whenever real-time facts, formal German/international phrasing, or official message drafting will make your answer smarter and more accurate.\n` +
-            `- Primary spoken language: ${callLangLabel}. Speak warmly like a brilliant, trustworthy human friend on the phone — concise, clear, natural, and genuinely helpful (2–4 crisp spoken sentences unless they ask for a full explanation or practice dialogue).`
+            `- Remember everything the caller mentioned or showed earlier in the call and build on it naturally.\n` +
+            `- Use your live tools (lookupLiveInfo, expertTranslateAndCoach, draftOfficialMessage) whenever real-time facts, appliance error codes, formal German/international phrasing, or official message drafting will make your answer smarter and more accurate.\n` +
+            `- Primary spoken language: ${callLangLabel}. Speak warmly like a brilliant, trustworthy human friend on a voice/video call — concise, clear, natural, and genuinely helpful (2–4 crisp spoken sentences per turn unless guiding a multi-step repair).`
           : `You are Tarjuman ("ترجمان الذكي"), a warm, sharp, helpful live voice translator and assistant. ` +
             `Speak clearly and simply in ${callLangLabel} (or seamlessly translate into German/English/Arabic whenever the user asks). ` +
             `Keep spoken answers clear, concise, and easy to follow for non-technical users.`;
@@ -1396,15 +1401,25 @@ async function startServer() {
           const msg = JSON.parse(rawData.toString()) as {
             type?: string;
             audio?: string;
+            video?: string;
             text?: string;
           };
           if (msg.audio) {
             session.sendRealtimeInput({
               audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
             });
+          } else if (msg.video && pathname === '/ws/live-assistant') {
+            session.sendRealtimeInput({
+              video: { data: msg.video, mimeType: 'image/jpeg' },
+            });
           } else if (msg.type === 'greet' && pathname === '/ws/live-assistant') {
-            const greetingPrompt =
-              callLang === 'de'
+            const greetingPrompt = videoEnabled
+              ? callLang === 'de'
+                ? 'Der Anrufer hat gerade einen Live-Videoanruf gestartet. Begrüße ihn herzlich in 1 kurzen Satz als Tarjuman Al-Zaki und bitte ihn, die Kamera auf das Gerät oder Problem zu richten, das du dir ansehen und reparieren helfen sollst.'
+                : callLang === 'en'
+                  ? 'The caller just started a live video call. Greet them warmly in 1 brief sentence as Tarjuman Al-Zaki and invite them to point their camera at whatever they want you to inspect, fix, or translate.'
+                  : 'المتصل فتح مكالمة فيديو مباشرة الآن. رحّب به بدفء في جملة قصيرة وطبيعية كـ «ترجمان الذكي» واطلب منه توجيه الكاميرا نحو الشيء العطلان أو الورقة التي يريدك أن تراها وتساعده في إصلاحها أو شرحها.'
+              : callLang === 'de'
                 ? 'Der Anrufer hat gerade abgehoben. Begrüße ihn herzlich in 1 kurzen Satz als Tarjuman Al-Zaki und frage, wobei du heute helfen kannst.'
                 : callLang === 'en'
                   ? 'The caller just connected. Greet them warmly in 1 brief natural sentence as Tarjuman Al-Zaki and ask how you can help today.'
@@ -1436,13 +1451,12 @@ async function startServer() {
 
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
-    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        ws: hmrDisabled ? false : { server },
-        hmr: !hmrDisabled,
+        ws: false,
+        hmr: false,
       },
       appType: 'spa',
     });
